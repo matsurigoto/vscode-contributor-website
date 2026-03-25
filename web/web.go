@@ -73,8 +73,78 @@ type PRView struct {
 	Number string
 }
 
+// HomePageData is the view model for the home page.
+type HomePageData struct {
+	Spotlight *SpotlightContributor
+}
+
+// SpotlightContributor holds aggregated data for the top contributor spotlight.
+type SpotlightContributor struct {
+	Name       string
+	GitHubUser string
+	AvatarURL  string
+	PRCount    int
+	Releases   int
+}
+
 func HomeHandler(w http.ResponseWriter, r *http.Request) {
-	if err := templates.ExecuteTemplate(w, "home.html", nil); err != nil {
+	data := HomePageData{}
+
+	availableVersions := scraper.GetAvailableVersions()
+	if len(availableVersions) > 0 {
+		type userStats struct {
+			Name       string
+			GitHubUser string
+			AvatarURL  string
+			PRCount    int
+			Releases   map[string]bool
+		}
+		statsMap := make(map[string]*userStats)
+		for _, v := range availableVersions {
+			rel, ok := scraper.GetRelease(v.ID)
+			if !ok || len(rel.Contributors) == 0 {
+				continue
+			}
+			for _, c := range rel.Contributors {
+				s, exists := statsMap[c.GitHubUser]
+				if !exists {
+					s = &userStats{
+						Name:       c.Name,
+						GitHubUser: c.GitHubUser,
+						AvatarURL:  c.AvatarURL,
+						Releases:   make(map[string]bool),
+					}
+					statsMap[c.GitHubUser] = s
+				}
+				s.PRCount += len(c.PRs)
+				s.Releases[v.ID] = true
+				if c.Name != "" {
+					s.Name = c.Name
+				}
+				if c.AvatarURL != "" {
+					s.AvatarURL = c.AvatarURL
+				}
+			}
+		}
+		// Find the #1 contributor by PR count
+		var top *userStats
+		for _, s := range statsMap {
+			if top == nil || s.PRCount > top.PRCount || (s.PRCount == top.PRCount && len(s.Releases) > len(top.Releases)) {
+				top = s
+			}
+		}
+		if top != nil {
+			data.Spotlight = &SpotlightContributor{
+				Name:       top.Name,
+				GitHubUser: top.GitHubUser,
+				AvatarURL:  top.AvatarURL,
+				PRCount:    top.PRCount,
+				Releases:   len(top.Releases),
+			}
+		}
+	}
+
+	if err := templates.ExecuteTemplate(w, "home.html", data); err != nil {
 		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 		log.Printf("Template error: %v", err)
 	}
